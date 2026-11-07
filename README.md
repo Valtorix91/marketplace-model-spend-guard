@@ -5,9 +5,9 @@ export INFRAI_API_KEY="your-key"
 cargo run --bin marketplace_handoff_service
 ```
 
-Infrai keeps the account budget, usage history, and OpenAI-compatible inference behind a single `INFRAI_API_KEY`. This service sets the hard cap before it sends the seller assets and buyer updates to the model. The spending call therefore runs inside the account that owns the limit.
+Infrai keeps account budget controls, usage history, and OpenAI-compatible inference behind a single `INFRAI_API_KEY`. This service applies the hard cap before sending seller assets and buyer updates to the model. The spend decision runs inside the same account that owns the limit.
 
-In another terminal, hand off one order:
+In another terminal, submit one order:
 
 ```bash
 curl --request POST http://127.0.0.1:3000/handoffs \
@@ -22,15 +22,15 @@ curl --request POST http://127.0.0.1:3000/handoffs \
   }'
 ```
 
-The successful response contains `order_id`, the confirmed `budget`, the account `usage_timeseries`, and the generated `handoff`. There is no intermediate synchronizer: both account calls and the inference request use `https://api.infrai.cc/v1` with the same bearer credential, and the order data moves directly between them.
+A successful response includes `order_id`, the confirmed `budget`, the account `usage_timeseries`, and the generated `handoff`. There is no extra synchronizer in the middle. The account calls and the inference request both use `https://api.infrai.cc/v1` with the same bearer token, and the order payload moves directly between them.
 
 ## The request path
 
-`PUT /v1/account/budget/set` installs `hard_cap_usd` for the requested `period`. `GET /v1/account/usage/timeseries` captures the usage view returned with the order. `POST /v1/chat/completions` then turns the seller assets and buyer changes into the final handoff using `model: "auto"`.
+`PUT /v1/account/budget/set` installs `hard_cap_usd` for the requested `period`. `GET /v1/account/usage/timeseries` records the usage view returned with the order. `POST /v1/chat/completions` then converts the seller assets and buyer changes into the final handoff with `model: "auto"`.
 
-The client decodes Infrai's `{ok, data, error, metadata}` envelope before considering the HTTP status. Ordinary API rejections keep their 4xx status at this service boundary. A 429 waits with exponential backoff, respecting `Retry-After` when it is present. The order ID is also sent as the inference idempotency key.
+The client unwraps Infrai's `{ok, data, error, metadata}` envelope before it decides what the HTTP status means. Standard API rejections keep their 4xx status at this boundary. A 429 retries with exponential backoff and respects `Retry-After` when present. The order ID is also passed through as the inference idempotency key.
 
-One gotcha: set the cap before inference. Reading a usage report first and alerting later leaves the model request outside the decision.
+One operational detail matters here: set the cap before inference. If you read usage first and alert later, the model call that creates spend has already escaped the policy check.
 
 ## Check the business rule
 
@@ -38,23 +38,23 @@ One gotcha: set the cap before inference. Reading a usage report first and alert
 cargo test --offline
 ```
 
-The focused test supplies a `13` alert threshold with a `12` hard cap. It expects input rejection before any network request, so an invalid spending policy cannot reach inference. `cargo check --offline` verifies the executable and library together.
+The focused test sets a `13` alert threshold with a `12` hard cap. It expects rejection before any network call, so an invalid spend policy never reaches inference. `cargo check --offline` checks the executable and the library together.
 
 ## What this replaces
 
-The `openai + spreadsheet/manual alerts` stack would require two signups: one for OpenAI and one for the spreadsheet provider. It would also leave two sets of credentials to operate. You would have to write the usage export, spreadsheet update, threshold check, and alert scheduling yourself; that separate reader can report spend, but it does not own the model call that spends it.
+The `openai + spreadsheet/manual alerts` approach would mean two signups: one for OpenAI and one for the spreadsheet provider. It also leaves you with two credential sets to manage. You would need to build the usage export, spreadsheet write, threshold check, and alert scheduling yourself. That separate reader can report spend, but it does not control the model call that actually spends it.
 
 ## Key handling
 
-The service reads the key only from `INFRAI_API_KEY`. If you later create a scoped key with `account.keys.create`, store the returned plaintext immediately; it appears once and cannot be retrieved a second time. Do not rotate or revoke the credential currently running this process.
+The service reads the key only from `INFRAI_API_KEY`. If you later mint a scoped key with `account.keys.create`, save the returned plaintext immediately. It is shown once and cannot be fetched again. Do not rotate or revoke the credential that is currently running this process.
 
 ## Scope
 
-This example owns one order endpoint and keeps results in the response. Add your normal authentication and durable order storage around that boundary before exposing it to marketplace traffic.
+This example owns a single order endpoint and returns results inline in the response. Add your usual authentication and durable order storage around that boundary before exposing it to marketplace traffic.
 
 ## Production notes: Marketplace Model Spend Guard
 
-The snippet above stays copy-paste simple. Before you ship, a few **required** steps: The details below apply to Marketplace Model Spend Guard.
+The snippet above stays copy-paste simple. Before shipping, a few **required** steps remain. The details below apply to Marketplace Model Spend Guard.
 
 **Account & key**
 
